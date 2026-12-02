@@ -32,6 +32,9 @@ DEFAULT_DOC_EXTENSIONS = (
     ".shtml",
 )
 
+MUTUAL_EDGE_COLOR = "#66BB6A"
+MUTUAL_EDGE_HIGHLIGHT = "#A5D6A7"
+
 
 OVERLAY_UI_TEMPLATE = """
 <div id="node-search-bar" style="
@@ -324,7 +327,7 @@ OVERLAY_UI_TEMPLATE = """
     }
   }
 
-  function createInternalLinkItemElement(url, badgeText, badgeColor) {
+  function createInternalLinkItemElement(url, badgeText, badgeColor, extraBadges) {
     const li = document.createElement("li");
     li.style.cssText = [
       "background: #1f2027",
@@ -352,12 +355,20 @@ OVERLAY_UI_TEMPLATE = """
     const pathText = meta.path || url;
 
     const topRow = document.createElement("div");
-    topRow.style.cssText = "display: flex; align-items: center; gap: 6px; font-weight: bold; color: #e8eef5;";
+    topRow.style.cssText = "display: flex; align-items: center; flex-wrap: wrap; gap: 5px; font-weight: bold; color: #e8eef5;";
     if (badgeText) {
       const badge = document.createElement("span");
       badge.textContent = badgeText;
       badge.style.cssText = `font-size: 10.5px; padding: 1px 5px; border-radius: 3px; background: ${badgeColor}; color: #111; font-weight: bold;`;
       topRow.appendChild(badge);
+    }
+    if (Array.isArray(extraBadges)) {
+      for (const eb of extraBadges) {
+        const ebSpan = document.createElement("span");
+        ebSpan.textContent = eb.text;
+        ebSpan.style.cssText = `font-size: 10.5px; padding: 1px 5px; border-radius: 3px; background: ${eb.bg}; color: ${eb.fg || "#111"}; font-weight: bold;`;
+        topRow.appendChild(ebSpan);
+      }
     }
     const pathSpan = document.createElement("span");
     pathSpan.textContent = pathText;
@@ -420,11 +431,13 @@ OVERLAY_UI_TEMPLATE = """
     const outgoing = LINK_GRAPH_META.outgoing[nodeId] || [];
     const incoming = LINK_GRAPH_META.incoming[nodeId] || [];
     const external = LINK_GRAPH_META.external[nodeId] || [];
+    const mutualSet = new Set(LINK_GRAPH_META.mutual_peers[nodeId] || []);
 
     const badges = [];
     if (info.status) badges.push(`<span style="color:#ff8a65;font-weight:bold;">[${info.status}]</span>`);
     if (info.has_conflict) badges.push(`<span style="color:#ffd54f;font-weight:bold;">[重複・混在警告]</span>`);
     if (info.has_self_loop) badges.push(`<span style="color:#81c784;font-weight:bold;">[自己ループあり]</span>`);
+    if (mutualSet.size > 0) badges.push(`<span style="color:#66bb6a;font-weight:bold;">[相互リンク ${mutualSet.size}件]</span>`);
 
     const reasons = Array.isArray(info.conflict_reasons) ? info.conflict_reasons : [];
     const reasonHtml = reasons.length
@@ -456,7 +469,10 @@ OVERLAY_UI_TEMPLATE = """
           bText = "重複警告";
           bColor = "#FFD54F";
         }
-        outgoingListEl.appendChild(createInternalLinkItemElement(dst, bText, bColor));
+        const extra = mutualSet.has(dst)
+          ? [{ text: "↔ 相互", bg: "#264d2c", fg: "#a5d6a7" }]
+          : [];
+        outgoingListEl.appendChild(createInternalLinkItemElement(dst, bText, bColor, extra));
       }
     }
 
@@ -466,7 +482,10 @@ OVERLAY_UI_TEMPLATE = """
       incomingListEl.innerHTML = `<li style="color:#888;padding:2px;">内部リンク元はありません</li>`;
     } else {
       for (const src of incoming) {
-        incomingListEl.appendChild(createInternalLinkItemElement(src, "", "#4CAF50"));
+        const extra = mutualSet.has(src)
+          ? [{ text: "↔ 相互", bg: "#264d2c", fg: "#a5d6a7" }]
+          : [];
+        incomingListEl.appendChild(createInternalLinkItemElement(src, "", "#4CAF50", extra));
       }
     }
 
@@ -996,7 +1015,19 @@ class LinkCrawlerGUI:
 
             outgoing_map: dict[str, list[str]] = defaultdict(list)
             incoming_map: dict[str, list[str]] = defaultdict(list)
+            mutual_peers_map: dict[str, list[str]] = defaultdict(list)
             nodes_meta: dict[str, dict] = {}
+
+            valid_edges = [
+                (src, dst) for src, dst in edges if src in visited and dst in visited
+            ]
+            valid_edge_set = set(valid_edges)
+
+            for src, dst in valid_edges:
+                outgoing_map[src].append(dst)
+                incoming_map[dst].append(src)
+                if (dst, src) in valid_edge_set:
+                    mutual_peers_map[src].append(dst)
 
             for url in visited:
                 parsed_u = urlparse(url)
@@ -1008,6 +1039,8 @@ class LinkCrawlerGUI:
 
                 loop_note = "\n[自己ループあり（自ページ/自トップ参照）]" if has_self_loop else ""
                 warn_note = "\n[警告: ルート(/)またはトップ相当ファイルの混在・重複候補]" if is_flagged else ""
+                mutual_count = len(mutual_peers_map.get(url, []))
+                mutual_note = f"\n[相互リンクあり: {mutual_count}件]" if mutual_count > 0 else ""
 
                 status_str = error_nodes.get(url)
                 nodes_meta[url] = {
@@ -1023,7 +1056,7 @@ class LinkCrawlerGUI:
                     net.add_node(
                         url,
                         label=f"⚠️ {label_text}",
-                        title=f"{url}\n({err_msg}){warn_note}{loop_note}",
+                        title=f"{url}\n({err_msg}){warn_note}{loop_note}{mutual_note}",
                         color="#FF5722",
                         shape="diamond",
                     )
@@ -1031,7 +1064,7 @@ class LinkCrawlerGUI:
                     net.add_node(
                         url,
                         label=f"⚡ {label_text}",
-                        title=f"{url}{warn_note}{loop_note}",
+                        title=f"{url}{warn_note}{loop_note}{mutual_note}",
                         color="#FFC107",
                         shape="triangle",
                     )
@@ -1039,20 +1072,46 @@ class LinkCrawlerGUI:
                     net.add_node(
                         url,
                         label=f"🔁 {label_text}",
-                        title=f"{url}{loop_note}",
+                        title=f"{url}{loop_note}{mutual_note}",
                         color="#4CAF50",
                         shape="dot",
                     )
                 else:
                     net.add_node(
-                        url, label=label_text, title=url, color="#2B7CE9"
+                        url,
+                        label=label_text,
+                        title=f"{url}{mutual_note}",
+                        color="#2B7CE9",
                     )
 
-            for src, dst in edges:
-                if src in visited and dst in visited:
-                    net.add_edge(src, dst, color="#4A90E2")
-                    outgoing_map[src].append(dst)
-                    incoming_map[dst].append(src)
+            added_mutual_pairs: set[tuple[str, str]] = set()
+            for src, dst in valid_edges:
+                is_mutual = (dst, src) in valid_edge_set
+                if is_mutual:
+                    pair_key = tuple(sorted((src, dst)))
+                    if pair_key in added_mutual_pairs:
+                        continue
+                    added_mutual_pairs.add(pair_key)
+
+                    net.add_edge(
+                        src,
+                        dst,
+                        arrows="to, from",
+                        color={
+                            "color": MUTUAL_EDGE_COLOR,
+                            "highlight": MUTUAL_EDGE_HIGHLIGHT,
+                            "hover": MUTUAL_EDGE_HIGHLIGHT,
+                        },
+                        width=2.2,
+                        title=f"{src} ↔ {dst}\n[相互リンク]",
+                    )
+                else:
+                    net.add_edge(
+                        src,
+                        dst,
+                        color="#4A90E2",
+                        title=f"{src} → {dst}",
+                    )
 
             external_meta: dict[str, list[dict]] = {}
             for src_url, ext_counts in external_links_map.items():
@@ -1065,6 +1124,7 @@ class LinkCrawlerGUI:
                 "nodes": nodes_meta,
                 "outgoing": {k: sorted(v) for k, v in outgoing_map.items()},
                 "incoming": {k: sorted(v) for k, v in incoming_map.items()},
+                "mutual_peers": {k: sorted(v) for k, v in mutual_peers_map.items()},
                 "external": external_meta,
             }
 
