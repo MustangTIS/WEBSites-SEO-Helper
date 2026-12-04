@@ -3,7 +3,7 @@ import json
 import os
 import threading
 import tkinter as tk
-from tkinter import messagebox, ttk
+from tkinter import filedialog, messagebox, ttk
 from urllib.parse import parse_qsl, urlencode, urljoin, urlparse, urlunparse
 import webbrowser
 
@@ -746,13 +746,39 @@ def format_warnings_text(warnings: list[dict]) -> str:
     return "\n".join(lines).strip()
 
 
+def resolve_output_html_path(raw_output: str, default_filename: str = "site_link_map.html") -> str:
+    """
+    出力指定パスを解決する。
+    - 空欄の場合はスクリプト設置ディレクトリ基準の既定ファイルパスを返す
+    - 既存ディレクトリ、または末尾が区切り文字の場合はその中に default_filename を配置する
+    - それ以外は指定ファイルパス（拡張子がなければ .html を付与）を返す
+    """
+    script_dir = os.path.dirname(os.path.abspath(__file__))
+    cleaned = raw_output.strip()
+    if not cleaned:
+        return os.path.join(script_dir, default_filename)
+
+    expanded = os.path.abspath(os.path.expanduser(cleaned))
+    if os.path.isdir(expanded) or cleaned.endswith(("/", "\\")):
+        return os.path.join(expanded, default_filename)
+
+    root, ext = os.path.splitext(expanded)
+    if not ext:
+        return f"{expanded}.html"
+    return expanded
+
+
 class LinkCrawlerGUI:
 
     def __init__(self, root):
         self.root = root
         self.root.title("Webサイト内部リンク可視化ツール (404検知・重複警告・検索付)")
-        self.root.geometry("540x370")
+        self.root.geometry("560x420")
         self.root.resizable(False, False)
+
+        default_out = os.path.join(
+            os.path.dirname(os.path.abspath(__file__)), "site_link_map.html"
+        )
 
         frame = ttk.Frame(root, padding=20)
         frame.pack(fill=tk.BOTH, expand=True)
@@ -762,17 +788,35 @@ class LinkCrawlerGUI:
         ).pack(anchor=tk.W, pady=(0, 5))
         self.url_entry = ttk.Entry(frame, width=60)
         self.url_entry.insert(0, "https://example.com/")
-        self.url_entry.pack(fill=tk.X, pady=(0, 15))
+        self.url_entry.pack(fill=tk.X, pady=(0, 12))
+
+        ttk.Label(
+            frame, text="出力先HTMLファイル / フォルダ:", font=("", 10, "bold")
+        ).pack(anchor=tk.W, pady=(0, 5))
+
+        out_row = ttk.Frame(frame)
+        out_row.pack(fill=tk.X, pady=(0, 12))
+
+        self.output_entry = ttk.Entry(out_row)
+        self.output_entry.insert(0, default_out)
+        self.output_entry.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 6))
+
+        ttk.Button(
+            out_row, text="保存先...", command=self.browse_output_file
+        ).pack(side=tk.LEFT, padx=(0, 4))
+        ttk.Button(
+            out_row, text="フォルダ...", command=self.browse_output_dir
+        ).pack(side=tk.LEFT)
 
         ttk.Label(frame, text="最大巡回ページ数:").pack(anchor=tk.W, pady=(0, 5))
         self.max_pages_spin = ttk.Spinbox(frame, from_=5, to=500, width=10)
         self.max_pages_spin.set(200)
-        self.max_pages_spin.pack(anchor=tk.W, pady=(0, 15))
+        self.max_pages_spin.pack(anchor=tk.W, pady=(0, 14))
 
         self.run_btn = ttk.Button(
             frame, text="解析スタート", command=self.start_crawling_thread
         )
-        self.run_btn.pack(fill=tk.X, ipady=5, pady=(0, 15))
+        self.run_btn.pack(fill=tk.X, ipady=5, pady=(0, 14))
 
         self.progress = ttk.Progressbar(frame, mode="indeterminate")
         self.progress.pack(fill=tk.X, pady=(0, 10))
@@ -781,6 +825,34 @@ class LinkCrawlerGUI:
             frame, text="待機中...", foreground="gray"
         )
         self.status_label.pack(anchor=tk.W)
+
+    def browse_output_file(self):
+        current_val = self.output_entry.get().strip()
+        initial_dir = os.path.dirname(current_val) if current_val else os.path.dirname(os.path.abspath(__file__))
+        initial_file = os.path.basename(current_val) if current_val.lower().endswith(".html") else "site_link_map.html"
+
+        selected = filedialog.asksaveasfilename(
+            title="リンクマップHTMLの保存先を指定",
+            initialdir=initial_dir or None,
+            initialfile=initial_file,
+            defaultextension=".html",
+            filetypes=[("HTML files", "*.html"), ("All files", "*.*")],
+        )
+        if selected:
+            self.output_entry.delete(0, tk.END)
+            self.output_entry.insert(0, selected)
+
+    def browse_output_dir(self):
+        current_val = self.output_entry.get().strip()
+        initial_dir = current_val if os.path.isdir(current_val) else os.path.dirname(current_val)
+
+        selected = filedialog.askdirectory(
+            title="リンクマップHTMLの出力先フォルダを指定",
+            initialdir=initial_dir or None,
+        )
+        if selected:
+            self.output_entry.delete(0, tk.END)
+            self.output_entry.insert(0, os.path.join(selected, "site_link_map.html"))
 
     def _set_status(self, text, color=None):
         def _apply():
@@ -810,12 +882,16 @@ class LinkCrawlerGUI:
             )
             return
 
+        output_file = resolve_output_html_path(self.output_entry.get())
+        self.output_entry.delete(0, tk.END)
+        self.output_entry.insert(0, output_file)
+
         self.run_btn.config(state=tk.DISABLED)
         self.progress.start(10)
         self._set_status("解析中... しばらくお待ちください", "blue")
 
         thread = threading.Thread(
-            target=self.run_crawler, args=(url, max_pages)
+            target=self.run_crawler, args=(url, max_pages, output_file)
         )
         thread.daemon = True
         thread.start()
@@ -873,7 +949,7 @@ class LinkCrawlerGUI:
             anchor=tk.E, pady=(10, 0)
         )
 
-    def run_crawler(self, start_url, max_pages):
+    def run_crawler(self, start_url, max_pages, output_file):
         """クローリング＆可視化のバックグラウンド処理"""
         root_parsed = urlparse(start_url)
         root_scheme = root_parsed.scheme.lower()
@@ -1128,9 +1204,20 @@ class LinkCrawlerGUI:
                 "external": external_meta,
             }
 
-            output_file = "site_link_map.html"
-            net.write_html(output_file)
-            self._inject_overlay_ui(output_file, graph_meta)
+            abs_output_file = os.path.abspath(output_file)
+            out_dir = os.path.dirname(abs_output_file)
+            if out_dir:
+                os.makedirs(out_dir, exist_ok=True)
+
+            prev_cwd = os.getcwd()
+            try:
+                if out_dir:
+                    os.chdir(out_dir)
+                net.write_html(os.path.basename(abs_output_file))
+            finally:
+                os.chdir(prev_cwd)
+
+            self._inject_overlay_ui(abs_output_file, graph_meta)
 
             self.root.after(
                 0,
@@ -1139,7 +1226,7 @@ class LinkCrawlerGUI:
                 len(visited),
                 len(error_nodes),
                 len(warnings),
-                output_file,
+                abs_output_file,
                 warnings_text,
             )
 
@@ -1174,6 +1261,7 @@ class LinkCrawlerGUI:
 
             msg = (
                 f"解析が完了しました！\nブラウザでマップを開きます。\n\n"
+                f"保存先: {full_path}\n"
                 f"解析数: {total_pages} ページ\n"
                 f"エラー(404等): {error_count} 箇所\n"
                 f"重複・混在警告: {warning_count} 件"
